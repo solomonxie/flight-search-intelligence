@@ -28,6 +28,25 @@ make db-init
 That's it — this creates the database file (if it doesn't already exist)
 and brings it up to date.
 
+```text
+`make db-init`
+    │ Makefile: flyway -configFiles=databases/sqlite/flyway.toml migrate
+    ▼
+flyway.toml's `locations` → databases/sqlite/migrations/
+    │ reads V001__*.sql, V002__*.sql, ... in version order
+    ▼
+applies each one not yet recorded in flyway_schema_history, in order,
+to flyway.toml's `url` → data/flight_search.db
+    ▼
+internal/catalog.Open(dbPath) — every cmd/ binary calls this at
+startup, and refuses to run if the schema's behind rather than
+guessing or auto-migrating
+```
+
+`databases/postgres/` runs the identical command against its own
+`flyway.toml`, but its `migrations/` is empty — nothing to apply yet
+(see below).
+
 ## What's in this folder
 
 - **`sqlite/`** — what's actually used today, for local testing.

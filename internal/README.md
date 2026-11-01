@@ -3,13 +3,53 @@
 Plain-English tour of the code that isn't a runnable program by itself
 (that's `cmd/` — see `cmd/README.md`). Each section is one subfolder.
 
+## How one dispatched search flows across these packages
+
+`cmd/README.md`'s diagram shows the process/Kafka-topic view of a whole
+request; this is the package-call view of just the "run one search"
+step inside it (`dispatch.RunTask`) — the same chain whether it's
+reached via `cmd/collector -worker`'s Kafka consumer or
+`cmd/email-intake -interactive`'s direct, synchronous call:
+
+```text
+dispatch.RunTask(taskID)                          [dispatch]
+  │ catalog.GetAgentTask(taskID) → params           [catalog]
+  ▼
+dispatch.runSearch(req)
+  │ resolveAirports(req.Origin / req.Destination)   [openflights: city name → candidate airport(s)]
+  ▼
+routesearch.Search / SearchRoundTrip /
+SearchDateRange / SearchFlexible                  [routesearch]
+  │ candidates.go picks connecting hubs; each is priced via:
+  ├─ googleflights.Client.Search(o, d, date)         [googleflights: live scrape]
+  └─ catalog.CachedOffers / SaveOffersCache          [catalog: price cache + audit trail]
+  ▼
+routesearch.Plan{FinalResult, QueriesUsed}
+  ▼
+dispatch → catalog.SaveAgentTaskResult(taskID, "done"/"failed", result)
+  ▼
+agents.RecordTaskResult(taskID)                   [agents]
+  │ catalog.LoadAgentRequest / SaveAgentRequestState — folds the result
+  │ into agent_requests, status → awaiting_decision
+  ▼
+requestID returned to the caller, which wakes the next agents.Decide
+round (cmd/agent-worker via Kafka, or -interactive directly)
+```
+
+`kafka/` doesn't appear in this chain — it's the trigger *between*
+`cmd/` processes (see `cmd/README.md`), not a package anything above
+calls into directly.
+
 ## `agents/`
 
 This is the "brain" that decides what to search for next, and when to
-stop and send the final answer back. Right now it doesn't use a real AI
-yet — it uses a simple, fixed rule instead, so the rest of the machinery
-around it can be built and tested first (a real AI gets swapped in
-later, in one place, without touching anything else here).
+stop and send the final answer back. It asks a real LLM (OpenAI, or a
+local Ollama model for free/offline use — see `llm.go`) for that
+judgment call every round, given the request's spec and every round
+tried so far; mechanical guardrails around it (date-arithmetic sanity
+checks, "don't finalize with nothing searched yet") catch the kinds of
+mistakes a live run has actually caught it making, without leaving those
+checks to the model itself.
 
 The important trick: instead of keeping track of "where we are" in the
 computer's memory while it works, it writes down its progress as a row

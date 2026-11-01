@@ -3,6 +3,55 @@
 Everything under `cmd/` is a separate program you can start from a
 terminal. Each section below is one of them.
 
+## How a request actually flows
+
+Two Kafka topics chain the three background-facing binaries into a loop;
+silence (no next message) is what makes the loop stop — see
+`internal/kafka`'s package doc. `cmd/email-intake -interactive` collapses
+this whole loop into one process, calling the same two functions
+directly instead of round-tripping through Kafka — see its own doc
+comment and `.claude/skills/agent-conversation-test`.
+
+```text
+`-start`/`-signal` (stand in for an email)   `-interactive` REPL (dev/local)
+        │ agents.FormSpec(text) → Spec               │ same call, in-process
+        │ db.CreateAgentRequest                       │
+        ▼                                              │
+kafka topic `agent-decisions` {request_id}             │ (skipped — see below)
+        │ consumed by                                  │
+        ▼                                              ▼
+┌─ cmd/agent-worker/main.go:run() ──────────────────────────────────┐
+│ agents.Decide(requestID) → DecideNextAction(spec, rounds)         │
+│   ├─ ask_user  ──► status=awaiting_user (parked; a `-signal`      │
+│   │                 reply is what wakes it back up)               │
+│   ├─ dispatch  ──► agent_tasks row created                        │
+│   └─ finalize  ──► DraftFinalEmail; status=finalized (done)       │
+└───────────────────────────┬────────────────────────────────────────┘
+                            │ dispatch only: publishes
+                            ▼
+kafka topic `search-tasks` {task_id}
+                            │ consumed by
+                            ▼
+┌─ cmd/collector -worker (worker.go:runWorker) ─────────────────────┐
+│ dispatch.RunTask(taskID) → routesearch.Search/SearchRoundTrip/    │
+│ SearchDateRange/SearchFlexible                                    │
+│   │ scrapes internal/googleflights; caches via internal/catalog   │
+│   ▼                                                                │
+│ agent_tasks.status=done|failed; agents.RecordTaskResult folds the │
+│ outcome back into agent_requests, status → awaiting_decision      │
+└───────────────────────────┬────────────────────────────────────────┘
+                            │ publishes
+                            ▼
+kafka topic `agent-decisions` {request_id}  ─── loops back to agent-worker
+```
+
+Terminal states only: `finalized` (an `email_body` plus a joined
+conversation+search trace file, `internal/tracefile`) or `awaiting_user`
+(parked until a follow-up `-signal` wakes it). See `internal/README.md`
+for the package-level call chain one dispatched task actually runs
+through, and `.claude/skills/agent-conversation-test` for driving this
+loop with a realistic free-text conversation.
+
 ## `agent-worker/`
 
 The "brain" (`internal/agents`) actually running, all the time, in the

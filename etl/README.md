@@ -11,6 +11,30 @@ shape the pipeline will take, with placeholder steps that don't do
 anything real yet — think of it as labeled empty boxes, not a working
 machine.
 
+```text
+schedule: @daily (Airflow DAG "flight_pipeline",
+                   airflow/dags/flight_pipeline_dag.py)
+        ▼
+┌─ Airflow DAG "flight_pipeline" ────────────────────────────────────────┐
+│                                                                        │
+│  run_collector ───────► spark_clean ───────► dbt_build                │
+│  (BashOperator;          (BashOperator;        (BashOperator;         │
+│   placeholder: just       spark-submit          dbt build --project- │
+│   echoes "TODO")          clean_raw_flights.py;  dir etl/dbt)         │
+│                           starts a SparkSession                       │
+│                           then stops it — no                          │
+│                           real cleaning yet)                          │
+└──────────┬─────────────────────┬───────────────────────┬──────────────┘
+           │ intended:            │ intended:              │ intended:
+           ▼                     ▼                        ▼
+   cmd/collector scrapes   dedupe by (origin,       stg_flights.sql reads
+   real prices — already    destination, airline,    {{ source('raw',
+   real, see the root       depart_date, source);    'flight_prices') }}
+   cmd/README.md, not a     drop rows with no         (sources.yml) —
+   placeholder              price (TODO, not          currently just
+                            implemented)               copies rows through
+```
+
 ## `airflow/dags/flight_pipeline_dag.py`
 
 The daily schedule: "run the collector, then clean the data, then build

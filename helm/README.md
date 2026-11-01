@@ -21,6 +21,24 @@ environment; verified by hand instead.
 | `postgres` | StatefulSet + Service + Secret | — |
 | `flyway-migrate` | library (shared Job template) | — (not yet included by any chart) |
 
+```mermaid
+graph LR
+  strimzi["Strimzi operator (external)"] --> kafka
+  kafka --> agent_worker[agent-worker]
+  kafka --> collector
+  kafka --> email_intake[email-intake]
+  sqlite_data[sqlite-data PVC] --> agent_worker
+  sqlite_data --> collector
+  sqlite_data --> email_intake
+  search_api["search-api (scaffold)"]
+  postgres["postgres (standalone, unused)"]
+  flyway_migrate["flyway-migrate (library, unused)"]
+```
+
+Arrows = "won't come up without." `search-api`, `postgres`, and
+`flyway-migrate` have no incoming arrows because nothing depends on
+them yet — see "Known gap" below.
+
 ## Install order, once a cluster exists
 
 ```
